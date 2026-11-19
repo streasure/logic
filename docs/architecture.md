@@ -123,9 +123,60 @@ flag(-conf/-logger/-version) → tlog.Init → config.Load(validate 失败即失
 | --- | --- |
 | 业务在途宽限的优雅 drain | ✅ 阶段 3（组合根 `BeginDrain` → `drainWait` → `Stop`；SDK 停机顺序未动） |
 | `/counters` + `/healthz` `/readyz` 探针 | ✅ 阶段 3（`127.0.0.1:6061`，readiness = 未 drain + 已注册 + flip 流 ≥1） |
-| logic 实例故障契约（重启后会话重路由/状态重同步） | 设计空白，待补一节 |
+| logic 实例故障契约（重启后会话重路由/状态重同步） | ✅ 已定契约，见 §9（首版口径：断流-重拨-队列补发-重登补状态，无跨实例重路由） |
 | 登录业务存储（建号/快照） | 首版进程内存（`internal/handler/userstore.go`，重启即失）；接入真实业务时按设计案 §5.5 建 `dmodel/rmodel` 整体替换，handler 不感知 |
 | `LoginAck` 无错误码字段（`LogoutAck` 有 `code/message`） | 校验失败只能不回包（客户端按登录超时处理）；失败语义待 protocol 仓 additive 补字段后再回包表达 |
 | 下行 coalescing 无界背压 | 在 **sgate** 侧（`dataplane/connection.go AppendCoalesced`），见 sgate `todo.md`，非本仓 |
 | pprof / 指标端点 | pprof 未接（阶段 3 只落 `/counters` 探针三件套，pprof 按需再开） |
 | 配置暴露 `grpcWindowSize` 等 SDK 传输参数 | 暂不暴露（默认 512KB 与 bench 口径一致）；确需对称网关 64MB 窗口时补 additive 选项 |
+
+## 9. logic 实例故障契约
+
+覆盖两种故障：**A. logic 进程崩溃/重启**、**B. logic↔网关 flip 断流**（进程活着但流断，
+或网关侧崩溃）。首版口径 = 断流-重拨-队列补发-重登补状态；**无跨实例会话重路由、
+无状态热迁移**（业务状态在实例内存，见本节 §9.5）。
+
+### 9.1 责任边界
+
+- flip 由 logic 拨出（`dialer.go`），**断流恢复责任在 logic 侧**：会话终止即按指数退避
+  重拨网关（1s 起步、×2 翻倍、封顶 30s）；sgate 只维护状态与计数，不回拨逻辑服
+  （sgate `logiclink/stream.go` 同口径）。
+- 网关进程崩溃同属故障 B：logic 侧重拨重启后的网关，机制相同。
+
+### 9.2 断流期间（logic 不可用）
+
+| 面 | 行为 |
+| --- | --- |
+| 客户端连接 | **保持，不踢人**：网关 `/health` 转 503（`Logic server connected` 判据）仅是观测信号，不断连 |
+| 上行 | 进分片**有界**断线队列（`StreamMessageQueue`，容量 + 三种策略：默认 `drop` 丢最旧 / `backpressure` 阈值报错 / `block` 500ms 超时报错），恢复后按序 Flush |
+| 下行 | 停止（直推/组播都走 flip 流） |
+| 新登录 | 网关 `finishLoginGate` **先回 LoginGateAck 再转发**：网关侧登录"成功"，`LoginGate`/`CmdLogicLoginReq` 排队，入组与业务应答延迟到恢复后按序处理 |
+| 可靠推送 | 会话断流即**清窗**（决策④）：未确认推送计入 `droppedOffline`，不跨会话续传 |
+
+### 9.3 恢复（重拨成功后）
+
+1. **队列补发**：网关 Flush 断线队列，断流期积压上行按序送达。
+2. **会话自动重绑**：logic 收到任一上行即重建会话绑定（`server.go` process：
+   `sessions.Store` + `RegisterUser`）——**直推 `PushToConnection` 无需重登自动恢复**。
+3. **分组不自动恢复**：分组绑定只在 `LoginGate` handler 建立，重启后 `groups` 全空
+   → **组播/广播对未重登会话不可达，直到客户端重新登录**（首版行为，如实声明）。
+4. **状态重同步 = 业务责任**：可靠窗口已随断流清空，SDK 不代管跨会话续传；
+   业务按「重连后登录全量/增量同步」拉取（`reliable.go` 注释与 sgate roadmap
+   决策④同口径）。登录业务档案（`userstore.go` 内存态）重启即失，下次登录重建
+   默认档案（§8）。
+
+### 9.4 故障 A（进程崩溃）的叠加面
+
+崩溃 = 断流 + 内存态全失，§9.2/§9.3 全部适用，另有：
+
+- etcd 注册键随租约消失；readiness（`/readyz`）在重启完成前 503，编排器按
+  liveness 重启判定（`/healthz` 只看进程活着，业务假死不误判——探针不依赖业务 handler）。
+- 进行中的优雅 drain 不适用（崩溃无 drain），在途请求由 §9.2 队列兜底。
+
+### 9.5 明确不做（首版取舍）
+
+- **无跨实例会话重路由**：实例挂 → 其会话只能等**原实例**回来（队列补发），
+  不漂移到其他 logic 实例——业务状态在实例内存，无共享存储可承接（§8 存储项）。
+- **无状态热迁移/滚动升级**：logic 实例滚动升级 = 断流-重拨-重登口径；
+  连接迁移属 sgate roadmap P3-3，两侧均未声称支持。
+- **水平扩容口径**：新会话按 serverId 路由到新实例；旧会话不迁移。
