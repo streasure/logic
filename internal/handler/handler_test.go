@@ -31,7 +31,12 @@ func loginMsg(sessionID string) *protocol.StreamData {
 // logicLoginMsg 组装一条 CmdLogicLoginReq 上游消息（与网关转发形态一致：
 // UserKey 是网关注入的 fullUUID `{serverId}:{userId}`）。
 func logicLoginMsg(sessionID, userUUID string) *protocol.StreamData {
-	body, err := proto.Marshal(&logicpb.LoginReq{UserId: "u1", LoginKey: "k1", IsReconnect: true})
+	return logicLoginMsgOf(sessionID, userUUID, "u1")
+}
+
+// logicLoginMsgOf 同上，账号可指定（建号/快照用例覆盖多账号）。
+func logicLoginMsgOf(sessionID, userUUID, userId string) *protocol.StreamData {
+	body, err := proto.Marshal(&logicpb.LoginReq{UserId: userId, LoginKey: "k1", IsReconnect: true})
 	if err != nil {
 		panic(err)
 	}
@@ -115,6 +120,93 @@ func TestLogicLoginAckKeepsGatewayUserKey(t *testing.T) {
 	}
 	if ack.ServerTime == 0 {
 		t.Error("LoginAck.serverTime = 0, want 非 0")
+	}
+}
+
+// mustLoginAck 断言应答形态并解出 LoginAck（新登录用例共用）。
+func mustLoginAck(t *testing.T, resp *protocol.StreamData, fullUUID string) *logicpb.LoginAck {
+	t.Helper()
+	if resp == nil {
+		t.Fatal("resp = nil, want LoginAck 应答")
+	}
+	if resp.Cmd != protocol.CmdLogicLoginAck {
+		t.Fatalf("resp.Cmd = %d, want %d", resp.Cmd, protocol.CmdLogicLoginAck)
+	}
+	if resp.UserKey != fullUUID {
+		t.Fatalf("应答 UserKey = %q, want fullUUID %q", resp.UserKey, fullUUID)
+	}
+	ack := new(logicpb.LoginAck)
+	if err := proto.Unmarshal(resp.Data, ack); err != nil {
+		t.Fatalf("unmarshal LoginAck: %v", err)
+	}
+	return ack
+}
+
+// TestLogicLoginCreatesAccount 首登建号：内存档案不存在即建默认档案，
+// LoginAck.user 回快照（昵称=账号），账号仓 +1。
+func TestLogicLoginCreatesAccount(t *testing.T) {
+	h, svc := newTestHandler(t)
+	const fullUUID = "handler-test:alice"
+
+	resp, err := svc.Server().SendMessage(context.Background(), logicLoginMsgOf("sess-mk-1", fullUUID, "alice"))
+	if err != nil {
+		t.Fatalf("SendMessage: %v", err)
+	}
+	ack := mustLoginAck(t, resp, fullUUID)
+
+	if ack.GetUser() == nil {
+		t.Fatal("LoginAck.user = nil, want 建号快照")
+	}
+	if got := ack.GetUser().GetNickName(); got != "alice" {
+		t.Errorf("nickName = %q, want %q（v1 占位：账号即昵称）", got, "alice")
+	}
+	if got := ack.GetUser().GetUuid(); got != fullUUID {
+		t.Errorf("UserInfo.uuid = %q, want 会话身份 %q", got, fullUUID)
+	}
+	if got := h.store.count(); got != 1 {
+		t.Errorf("accounts = %d, want 1", got)
+	}
+}
+
+// TestLogicLoginReusesAccountSnapshot 二登取档：档案已存在不重建，
+// 快照回档案现值（而非建号默认值）。
+func TestLogicLoginReusesAccountSnapshot(t *testing.T) {
+	h, svc := newTestHandler(t)
+	const fullUUID = "handler-test:bob"
+	// 预置档案（模拟已有账号 + 已改昵称/头像）。
+	h.store.users["bob"] = &userRecord{nickName: "Bobby", curAvatarID: 7}
+
+	resp, err := svc.Server().SendMessage(context.Background(), logicLoginMsgOf("sess-mk-2", fullUUID, "bob"))
+	if err != nil {
+		t.Fatalf("SendMessage: %v", err)
+	}
+	ack := mustLoginAck(t, resp, fullUUID)
+
+	if got := ack.GetUser().GetNickName(); got != "Bobby" {
+		t.Errorf("nickName = %q, want 档案现值 %q（二登不重建）", got, "Bobby")
+	}
+	if got := ack.GetUser().GetCurAvatarId(); got != 7 {
+		t.Errorf("curAvatarId = %d, want 7", got)
+	}
+	if got := h.store.count(); got != 1 {
+		t.Errorf("accounts = %d, want 1（不重复建号）", got)
+	}
+}
+
+// TestLogicLoginRejectsMissingUserId 缺 userId：不回包（LoginAck 无错误码
+// 可表达失败 → 客户端按登录超时处理）且不建号。
+func TestLogicLoginRejectsMissingUserId(t *testing.T) {
+	h, svc := newTestHandler(t)
+
+	resp, err := svc.Server().SendMessage(context.Background(), logicLoginMsgOf("sess-mk-3", "handler-test:", ""))
+	if err != nil {
+		t.Fatalf("SendMessage: %v", err)
+	}
+	if resp != nil {
+		t.Fatalf("resp.Cmd = %d, want nil（缺 userId 不回包）", resp.Cmd)
+	}
+	if got := h.store.count(); got != 0 {
+		t.Errorf("accounts = %d, want 0（缺 userId 不建号）", got)
 	}
 }
 

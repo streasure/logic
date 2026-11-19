@@ -13,6 +13,7 @@ import (
 	"github.com/streasure/logic/internal/config"
 
 	logic "github.com/streasure/logic"
+	"github.com/streasure/protocol/commonstruct"
 	"github.com/streasure/protocol/enums"
 	protocol "github.com/streasure/protocol/gateway"
 	logicpb "github.com/streasure/protocol/logic"
@@ -29,6 +30,8 @@ type Handlers struct {
 	svc *logic.Service
 	cfg *config.Config
 
+	store *userStore // 内存账号仓（首版无持久化，见 userstore.go）
+
 	draining atomic.Bool  // 置位后到达的业务请求直接拒绝（dropped++）
 	inFlight atomic.Int64 // 在途业务请求数（drain 等待判据）
 	dropped  atomic.Int64 // drain 期间被拒绝的请求数
@@ -36,7 +39,7 @@ type Handlers struct {
 
 // New 注册业务命令处理器并返回状态持有者（组合根在 NewService 之后调用一次）。
 func New(svc *logic.Service, cfg *config.Config) *Handlers {
-	h := &Handlers{svc: svc, cfg: cfg}
+	h := &Handlers{svc: svc, cfg: cfg, store: newUserStore()}
 	// respCmd=0：LoginGateAck 由网关应答，逻辑服不回包（端到端不重复应答）。
 	h.svc.RegisterProto(protocol.CmdLoginGate, &protocol.LoginGateReq{}, 0, h.wrap(h.loginGate()))
 	h.svc.RegisterProto(protocol.CmdLogicLoginReq, &logicpb.LoginReq{}, protocol.CmdLogicLoginAck, h.wrap(h.logicLogin()))
@@ -112,11 +115,25 @@ func (h *Handlers) pushWelcome(sessionID string) {
 	}
 }
 
-// logicLogin 逻辑登录（骨架应答）：验证 SDK 应答分发链路（respCmd → 回调下发）。
-// TODO(阶段 2+)：真实登录业务（校验/建号/快照）在此展开，届时替换本桩。
+// logicLogin 逻辑登录：账号校验 → 内存建号/取快照 → LoginAck 应答。
+// 首版业务范围（sgate 设计案 §5.5：存储层按需再建，先内存）：
+//   - 校验：userId 必填（loginserver 准入已在网关 finishLoginGate 完成，
+//     logic 与 loginserver 无直连，不重复校验 loginKey）；
+//   - 建号：账号档案不存在即建默认档案（昵称=账号），进程内存、重启即失；
+//   - 快照：LoginAck.user 回档案快照。
+//
+// LoginAck 无错误码字段（LogoutAck 有 code/message）：校验失败目前只能
+// 不回包表达，失败语义待 protocol 仓 additive 补字段（见 docs/architecture.md §8）。
 func (h *Handlers) logicLogin() logic.ProtoHandler {
 	return func(ctx *logic.Context, req proto.Message) proto.Message {
 		loginReq := req.(*logicpb.LoginReq)
+		userId := loginReq.GetUserId()
+		if userId == "" {
+			tlog.Warn(context.TODO(), "logic login missing userId sessionID=%s user=%s",
+				ctx.ConnectionID, ctx.UserUUID)
+			return nil // 无错误码可表达 → 不回包（客户端按登录超时处理）
+		}
+		rec, created := h.store.getOrCreate(userId)
 		// user_key 必须回显网关注入的 ctx.UserUUID（fullUUID
 		// `{serverId}:{userId}`），不能用裸 userId：应答 user_key 非空时
 		// SDK 会用它覆盖响应的 UserKey，网关收到后据此改绑连接身份
@@ -126,9 +143,15 @@ func (h *Handlers) logicLogin() logic.ProtoHandler {
 		ack := &logicpb.LoginAck{
 			ServerTime: time.Now().UnixMilli(),
 			UserKey:    ctx.UserUUID,
+			User: &commonstruct.UserInfo{
+				Uuid:        ctx.UserUUID, // 会话身份随网关注入值回传（档案按账号维度存）
+				NickName:    rec.nickName,
+				CurAvatarId: rec.curAvatarID,
+				Items:       rec.items,
+			},
 		}
-		tlog.Info(context.TODO(), "logic login sessionID=%s user=%s account=%s reconnect=%v",
-			ctx.ConnectionID, ctx.UserUUID, loginReq.GetUserId(), loginReq.GetIsReconnect())
+		tlog.Info(context.TODO(), "logic login sessionID=%s user=%s account=%s reconnect=%v created=%v accounts=%d",
+			ctx.ConnectionID, ctx.UserUUID, userId, loginReq.GetIsReconnect(), created, h.store.count())
 		return ack
 	}
 }

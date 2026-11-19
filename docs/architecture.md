@@ -124,6 +124,8 @@ flag(-conf/-logger/-version) → tlog.Init → config.Load(validate 失败即失
 | 业务在途宽限的优雅 drain | ✅ 阶段 3（组合根 `BeginDrain` → `drainWait` → `Stop`；SDK 停机顺序未动） |
 | `/counters` + `/healthz` `/readyz` 探针 | ✅ 阶段 3（`127.0.0.1:6061`，readiness = 未 drain + 已注册 + flip 流 ≥1） |
 | logic 实例故障契约（重启后会话重路由/状态重同步） | 设计空白，待补一节 |
+| 登录业务存储（建号/快照） | 首版进程内存（`internal/handler/userstore.go`，重启即失）；接入真实业务时按设计案 §5.5 建 `dmodel/rmodel` 整体替换，handler 不感知 |
+| `LoginAck` 无错误码字段（`LogoutAck` 有 `code/message`） | 校验失败只能不回包（客户端按登录超时处理）；失败语义待 protocol 仓 additive 补字段后再回包表达 |
 | 下行 coalescing 无界背压 | 在 **sgate** 侧（`dataplane/connection.go AppendCoalesced`），见 sgate `todo.md`，非本仓 |
 | pprof / 指标端点 | pprof 未接（阶段 3 只落 `/counters` 探针三件套，pprof 按需再开） |
 | 配置暴露 `grpcWindowSize` 等 SDK 传输参数 | 暂不暴露（默认 512KB 与 bench 口径一致）；确需对称网关 64MB 窗口时补 additive 选项 |
