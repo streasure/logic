@@ -119,3 +119,39 @@ func TestCountersRejectsNonGET(t *testing.T) {
 		t.Fatalf("POST /counters status = %d, want 405", resp.StatusCode)
 	}
 }
+
+// newTestServerWith 与 newTestServer 同款但可透传 Option（验证 pprof 开关路由）。
+func newTestServerWith(t *testing.T, opts ...Option) *httptest.Server {
+	t.Helper()
+	svc := logic.NewService(logic.WithServiceID("logic-test"))
+	s := New(context.Background(), "127.0.0.1:0", svc, &fakeState{ready: true, reason: "ok"}, opts...)
+	ts := httptest.NewServer(s.Handler())
+	t.Cleanup(ts.Close)
+	return ts
+}
+
+// TestPprofDisabledByDefault 默认不挂 /debug/pprof（404），不开天窗。
+func TestPprofDisabledByDefault(t *testing.T) {
+	ts := newTestServerWith(t)
+	status, _ := get(t, ts.URL+"/debug/pprof/")
+	if status != http.StatusNotFound {
+		t.Fatalf("GET /debug/pprof/ status = %d, want 404（默认应不挂）", status)
+	}
+}
+
+// TestPprofEnabled 打开后 /index 可用，且只读 GET 门对 pprof 路由同样生效。
+func TestPprofEnabled(t *testing.T) {
+	ts := newTestServerWith(t, WithPprof(true))
+	status, body := get(t, ts.URL+"/debug/pprof/")
+	if status != http.StatusOK || body == "" {
+		t.Fatalf("GET /debug/pprof/ = (%d, %q), want 200 且有内容", status, body)
+	}
+	resp, err := http.Post(ts.URL+"/debug/pprof/cmdline", "text/plain", nil)
+	if err != nil {
+		t.Fatalf("POST /debug/pprof/cmdline: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("POST /debug/pprof/cmdline status = %d, want 405", resp.StatusCode)
+	}
+}

@@ -14,6 +14,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/pprof"
 	"runtime"
 	"time"
 
@@ -41,18 +42,38 @@ type Server struct {
 	addr  string
 	svc   *logic.Service
 	state State
+	pprof bool
 	http  *http.Server
 	ln    net.Listener
 }
 
+// Option 可选行为（New 的追加参数，内部包，变更为本仓自由）。
+type Option func(*Server)
+
+// WithPprof 是否在观测端点挂 /debug/pprof（默认不挂；按需打开，
+// 与 /counters 同 host，配置默认仅本机回环）。
+func WithPprof(enabled bool) Option {
+	return func(s *Server) { s.pprof = enabled }
+}
+
 // New 创建观测端点。addr 形如 "127.0.0.1:6061"（配置默认仅本机回环）；
 // 端口绑定在 Start 同步进行，New 不产生任何副作用，可先于业务启动构造。
-func New(ctx context.Context, addr string, svc *logic.Service, state State) *Server {
+func New(ctx context.Context, addr string, svc *logic.Service, state State, opts ...Option) *Server {
 	s := &Server{ctx: ctx, addr: addr, svc: svc, state: state}
+	for _, opt := range opts {
+		opt(s)
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", s.handleHealthz)
 	mux.HandleFunc("/readyz", s.handleReadyz)
 	mux.HandleFunc("/counters", s.handleCounters)
+	if s.pprof {
+		mux.HandleFunc("/debug/pprof/", requireGetHandler(pprof.Index))
+		mux.HandleFunc("/debug/pprof/cmdline", requireGetHandler(pprof.Cmdline))
+		mux.HandleFunc("/debug/pprof/profile", requireGetHandler(pprof.Profile))
+		mux.HandleFunc("/debug/pprof/symbol", requireGetHandler(pprof.Symbol))
+		mux.HandleFunc("/debug/pprof/trace", requireGetHandler(pprof.Trace))
+	}
 	s.http = &http.Server{Handler: mux, ReadHeaderTimeout: readHeaderTimeout}
 	return s
 }
@@ -73,7 +94,7 @@ func (s *Server) Start() error {
 			tlog.Error(s.ctx, "metrics server stopped error=%v", err)
 		}
 	})
-	tlog.Info(s.ctx, "metrics endpoint started addr=%s", s.addr)
+	tlog.Info(s.ctx, "metrics endpoint started addr=%s pprof=%v", s.addr, s.pprof)
 	return nil
 }
 
@@ -192,6 +213,16 @@ func requireGET(w http.ResponseWriter, r *http.Request) bool {
 	w.Header().Set("Allow", http.MethodGet)
 	writeText(w, http.StatusMethodNotAllowed, "method not allowed")
 	return false
+}
+
+// requireGetHandler 给 pprof 路由套同款只读 GET 门（与本端点组策略一致）。
+func requireGetHandler(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !requireGET(w, r) {
+			return
+		}
+		next(w, r)
+	}
 }
 
 func writeText(w http.ResponseWriter, status int, body string) {

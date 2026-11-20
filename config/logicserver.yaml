@@ -21,6 +21,9 @@ drainGrace: 10s          # 停机 drain 最长等待：等在途 handler 与未�
 
 shardCount: 0            # 拨入每个网关的流分片数，0 = NumCPU*8
 
+# grpcWindowSize: 0      # gRPC 流控窗口字节，0 = SDK 默认 524288（需与网关侧窗口对称时调大）
+# pprof: false           # 观测端点挂 /debug/pprof（默认关；按需打开，随 metricsAddr 同 host）
+
 # gateways:              # 静态网关兜底（etcd 不可用时仍可拨入，ip:port）
 #   - "127.0.0.1:50051"
 

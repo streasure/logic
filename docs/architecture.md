@@ -127,8 +127,8 @@ flag(-conf/-logger/-version) → tlog.Init → config.Load(validate 失败即失
 | 登录业务存储（建号/快照） | 首版进程内存（`internal/handler/userstore.go`，重启即失）；接入真实业务时按设计案 §5.5 建 `dmodel/rmodel` 整体替换，handler 不感知 |
 | `LoginAck` 无错误码字段（`LogoutAck` 有 `code/message`） | 校验失败只能不回包（客户端按登录超时处理）；失败语义待 protocol 仓 additive 补字段后再回包表达 |
 | 下行 coalescing 无界背压 | 在 **sgate** 侧（`dataplane/connection.go AppendCoalesced`），见 sgate `todo.md`，非本仓 |
-| pprof / 指标端点 | pprof 未接（阶段 3 只落 `/counters` 探针三件套，pprof 按需再开） |
-| 配置暴露 `grpcWindowSize` 等 SDK 传输参数 | 暂不暴露（默认 512KB 与 bench 口径一致）；确需对称网关 64MB 窗口时补 additive 选项 |
+| pprof / 指标端点 | ✅ 已接（配置 `pprof: true` 打开，观测 mux 挂 `/debug/pprof/`，GET-only，随 `metricsAddr` 同 host；默认关） |
+| 配置暴露 `grpcWindowSize` 等 SDK 传输参数 | ✅ 已暴露（`grpcWindowSize` 配置 + `WithGRPCWindowSize` additive 选项，0 = SDK 默认 524288 不变；负值启动期报错） |
 
 ## 9. logic 实例故障契约
 

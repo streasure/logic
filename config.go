@@ -119,6 +119,17 @@ func WithShardCount(n int) ServiceOption {
 	return func(c *ServiceConfig) { c.ShardCount = n }
 }
 
+// WithGRPCWindowSize 设置 gRPC 流控窗口（服务端与拨入端同用，
+// InitialWindowSize/InitialConnWindowSize 共用同一值）；<=0 不生效，
+// 沿用 defaultConfig 默认（524288）。需与网关侧窗口对称时才调大。
+func WithGRPCWindowSize(n int) ServiceOption {
+	return func(c *ServiceConfig) {
+		if n > 0 {
+			c.GRPCWindowSize = n
+		}
+	}
+}
+
 // WithReliability 设置可靠推送（端到端 ACK）参数，零值字段回退默认。
 func WithReliability(cfg ReliabilityConfig) ServiceOption {
 	return func(c *ServiceConfig) { c.Reliability = cfg }

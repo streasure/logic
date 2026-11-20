@@ -76,6 +76,7 @@ func main() {
 		logic.WithZone(cfg.Zone),
 		logic.WithEtcdEndpoints(cfg.Etcd.Endpoints...),
 		logic.WithShardCount(cfg.ShardCount),
+		logic.WithGRPCWindowSize(cfg.GRPCWindowSize),
 		logic.WithReliability(cfg.Reliability),
 	}
 	if len(cfg.Gateways) > 0 {
@@ -92,7 +93,8 @@ func main() {
 		Streams:    svc.Server().ActiveStreams,
 		IsDraining: h.Draining,
 	}
-	mc := metrics.New(context.TODO(), cfg.Ports.MetricsAddr, svc, checker)
+	mc := metrics.New(context.TODO(), cfg.Ports.MetricsAddr, svc, checker,
+		metrics.WithPprof(cfg.Pprof))
 
 	// 信号通道先建：启动窗口内到来的信号不丢（channel 容量 1，信号不阻塞）
 	sigCh := make(chan os.Signal, 1)

@@ -83,3 +83,48 @@ func TestLoadNegativeDrainGrace(t *testing.T) {
 		t.Fatal("drainGrace: -1s 应校验失败")
 	}
 }
+
+// TestLoadGRPCWindowSize 窗口配置：默认 0（= SDK 默认 524288）、显式值保留、负值非法。
+func TestLoadGRPCWindowSize(t *testing.T) {
+	t.Run("默认 0", func(t *testing.T) {
+		cfg, err := Load(writeTemp(t, baseYAML))
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if cfg.GRPCWindowSize != 0 {
+			t.Errorf("grpcWindowSize = %d, want 0（0 = SDK 默认）", cfg.GRPCWindowSize)
+		}
+	})
+	t.Run("显式值保留", func(t *testing.T) {
+		cfg, err := Load(writeTemp(t, baseYAML+"grpcWindowSize: 1048576\n"))
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if cfg.GRPCWindowSize != 1048576 {
+			t.Errorf("grpcWindowSize = %d, want 1048576", cfg.GRPCWindowSize)
+		}
+	})
+	t.Run("负值非法", func(t *testing.T) {
+		if _, err := Load(writeTemp(t, baseYAML+"grpcWindowSize: -1\n")); err == nil {
+			t.Fatal("grpcWindowSize: -1 应校验失败")
+		}
+	})
+}
+
+// TestLoadPprofDefault 开关默认关（不开天窗），显式 true 保留。
+func TestLoadPprofDefault(t *testing.T) {
+	cfg, err := Load(writeTemp(t, baseYAML))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Pprof {
+		t.Error("pprof 默认应为 false")
+	}
+	cfg, err = Load(writeTemp(t, baseYAML+"pprof: true\n"))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !cfg.Pprof {
+		t.Error("pprof: true 应保留")
+	}
+}

@@ -18,17 +18,19 @@ import (
 // Config logicserver 顶层配置（config/logicserver.yaml）。
 // 「基本不改」的数值（分片数、可靠推送参数）留零值走 SDK 默认，本文件只写环境项。
 type Config struct {
-	Belong      string                  `yaml:"belong" default:"default"`    // 所属应用/团队：etcd 注册键 {belong}/SERVER_TYPE_LOGICSERVER:{zone}
-	Zone        string                  `yaml:"zone" default:"default"`      // 可用区：与网关同 zone 才会互拨
-	ServerID    string                  `yaml:"serverId"`                    // 实例 ID：etcd instanceID + flip LogicID，须与网关路由的 serverId 一致
-	ServerType  string                  `yaml:"serverType" default:"Logic"`  // 服务类型
-	ServiceName string                  `yaml:"serviceName" default:"logic"` // 服务名称
-	Ports       Ports                   `yaml:"ports"`                       // 端口组
-	Etcd        Etcd                    `yaml:"etcd"`                        // etcd 注册与发现
-	ShardCount  int                     `yaml:"shardCount"`                  // 拨入每个网关的流分片数（0 = NumCPU*8）
-	Gateways    []string                `yaml:"gateways"`                    // 静态网关地址（etcd 不可用时的兜底）
-	Reliability logic.ReliabilityConfig `yaml:"reliability"`                 // 可靠推送（端到端 ACK）参数，零值走 SDK 默认
-	DrainGrace  time.Duration           `yaml:"drainGrace" default:"10s"`    // 停机 drain 最长等待：等在途 handler 与未确认可靠推送排空（0 = 不等待；负值非法）
+	Belong         string                  `yaml:"belong" default:"default"`    // 所属应用/团队：etcd 注册键 {belong}/SERVER_TYPE_LOGICSERVER:{zone}
+	Zone           string                  `yaml:"zone" default:"default"`      // 可用区：与网关同 zone 才会互拨
+	ServerID       string                  `yaml:"serverId"`                    // 实例 ID：etcd instanceID + flip LogicID，须与网关路由的 serverId 一致
+	ServerType     string                  `yaml:"serverType" default:"Logic"`  // 服务类型
+	ServiceName    string                  `yaml:"serviceName" default:"logic"` // 服务名称
+	Ports          Ports                   `yaml:"ports"`                       // 端口组
+	Etcd           Etcd                    `yaml:"etcd"`                        // etcd 注册与发现
+	ShardCount     int                     `yaml:"shardCount"`                  // 拨入每个网关的流分片数（0 = NumCPU*8）
+	GRPCWindowSize int                     `yaml:"grpcWindowSize"`              // gRPC 流控窗口字节（0 = SDK 默认 524288；需与网关侧窗口对称时调大）
+	Pprof          bool                    `yaml:"pprof" default:"false"`       // 观测端点挂 /debug/pprof（默认关，按需打开）
+	Gateways       []string                `yaml:"gateways"`                    // 静态网关地址（etcd 不可用时的兜底）
+	Reliability    logic.ReliabilityConfig `yaml:"reliability"`                 // 可靠推送（端到端 ACK）参数，零值走 SDK 默认
+	DrainGrace     time.Duration           `yaml:"drainGrace" default:"10s"`    // 停机 drain 最长等待：等在途 handler 与未确认可靠推送排空（0 = 不等待；负值非法）
 }
 
 // Ports 服务端口。
@@ -86,6 +88,11 @@ func validate(cfg *Config) error {
 	}
 	if cfg.DrainGrace < 0 {
 		return fmt.Errorf("drainGrace must be >= 0 (0 = no wait), got %s", cfg.DrainGrace)
+	}
+	// grpcWindowSize：0 = 走 SDK 默认；负值非法（无意义且会绕过 <=0 回退的
+	// 语义预期，宁可启动期报错）。
+	if cfg.GRPCWindowSize < 0 {
+		return fmt.Errorf("grpcWindowSize must be >= 0 (0 = SDK default), got %d", cfg.GRPCWindowSize)
 	}
 	return nil
 }
