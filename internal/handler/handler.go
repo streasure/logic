@@ -122,8 +122,9 @@ func (h *Handlers) pushWelcome(sessionID string) {
 //   - 建号：账号档案不存在即建默认档案（昵称=账号），进程内存、重启即失；
 //   - 快照：LoginAck.user 回档案快照。
 //
-// LoginAck 无错误码字段（LogoutAck 有 code/message）：校验失败目前只能
-// 不回包表达，失败语义待 protocol 仓 additive 补字段（见 docs/architecture.md §8）。
+// 失败语义（LoginAck code/message，见 protocol/logic/codes.go）：校验失败
+// 回 LoginAck{code≠0, message}，user/user_key 置空——不再沉默不回包，
+// 客户端可即时区分「被拒」与「服务无响应」。
 func (h *Handlers) logicLogin() logic.ProtoHandler {
 	return func(ctx *logic.Context, req proto.Message) proto.Message {
 		loginReq := req.(*logicpb.LoginReq)
@@ -131,7 +132,12 @@ func (h *Handlers) logicLogin() logic.ProtoHandler {
 		if userId == "" {
 			tlog.Warn(context.TODO(), "logic login missing userId sessionID=%s user=%s",
 				ctx.ConnectionID, ctx.UserUUID)
-			return nil // 无错误码可表达 → 不回包（客户端按登录超时处理）
+			// code/message 表达失败；user_key 不回显（不触发网关身份改绑），
+			// 不建号。
+			return &logicpb.LoginAck{
+				Code:    logicpb.LoginCodeMissingUserID,
+				Message: "missing userId",
+			}
 		}
 		rec, created := h.store.getOrCreate(userId)
 		// user_key 必须回显网关注入的 ctx.UserUUID（fullUUID

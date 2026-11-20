@@ -154,6 +154,9 @@ func TestLogicLoginCreatesAccount(t *testing.T) {
 	}
 	ack := mustLoginAck(t, resp, fullUUID)
 
+	if ack.GetCode() != logicpb.LoginCodeOK {
+		t.Errorf("LoginAck.code = %d, want %d（成功零值）", ack.GetCode(), logicpb.LoginCodeOK)
+	}
 	if ack.GetUser() == nil {
 		t.Fatal("LoginAck.user = nil, want 建号快照")
 	}
@@ -193,8 +196,8 @@ func TestLogicLoginReusesAccountSnapshot(t *testing.T) {
 	}
 }
 
-// TestLogicLoginRejectsMissingUserId 缺 userId：不回包（LoginAck 无错误码
-// 可表达失败 → 客户端按登录超时处理）且不建号。
+// TestLogicLoginRejectsMissingUserId 缺 userId：回 LoginAck{code=400} 失败
+// 应答（user/user_key 置空、不建号），不再沉默不回包。
 func TestLogicLoginRejectsMissingUserId(t *testing.T) {
 	h, svc := newTestHandler(t)
 
@@ -202,8 +205,20 @@ func TestLogicLoginRejectsMissingUserId(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SendMessage: %v", err)
 	}
-	if resp != nil {
-		t.Fatalf("resp.Cmd = %d, want nil（缺 userId 不回包）", resp.Cmd)
+	// 响应 StreamData.UserKey 仍回填请求侧注入值（SDK 兜底，等值无实际改绑），
+	// 但应答体 LoginAck.user_key 置空、不携带改绑键。
+	ack := mustLoginAck(t, resp, "handler-test:")
+	if ack.GetUserKey() != "" {
+		t.Errorf("LoginAck.user_key = %q, want 空（失败不回显改绑键）", ack.GetUserKey())
+	}
+	if ack.GetCode() != logicpb.LoginCodeMissingUserID {
+		t.Errorf("LoginAck.code = %d, want %d", ack.GetCode(), logicpb.LoginCodeMissingUserID)
+	}
+	if ack.GetMessage() == "" {
+		t.Error("LoginAck.message 为空，失败应说明原因")
+	}
+	if ack.GetUser() != nil {
+		t.Errorf("LoginAck.user = %+v, want nil（失败不回快照）", ack.GetUser())
 	}
 	if got := h.store.count(); got != 0 {
 		t.Errorf("accounts = %d, want 0（缺 userId 不建号）", got)
