@@ -1,9 +1,32 @@
 # Changelog
 
 logic SDK（根包 `github.com/streasure/logic`）与 logicserver 服务的版本记录。
-版本规则、tag 流程与 `replace => require` 时机见 [README「版本治理」](README.md#版本治理)；
+版本规则与 tag 流程见 [README「版本治理」](README.md#版本治理)（依赖当前一律
+本地 `replace`，**不做 `replace => require` 切换**）；
 导出面兼容性由 `scripts/apidiff.sh` 对最近 tag 自动检查（纪律 = additive-only，
 `internal/*` 不在导出面内）。
+
+## [Unreleased]
+
+### Added
+
+- `ServiceOption` 增 `WithGRPCWindowSize(n)`（`b0ededa`）：gRPC 流控窗口，`<=0`
+  不生效（默认 524288）；配置项 `grpcWindowSize`（0 = SDK 默认，负值启动期报错）
+- 观测端点挂 pprof（`b0ededa`）：`metrics.New` 增 `Option`，`WithPprof(true)` 时
+  挂 `/debug/pprof/` 等只读 GET 路由（405 与 `/counters` 同策略）；配置项
+  `pprof`（默认 false，随 `metricsAddr` 同 host）
+- 登录业务真实化（`c0da6b1`）：`internal/handler/userstore.go` 内存账号仓——
+  userId 必填校验、内存建号（昵称=账号）、`LoginAck.user` 回快照
+- 登录失败语义（`9b19d20`）：缺 userId 回 `LoginAck{code=400, message}`（依赖
+  protocol `LoginAck.code/message` additive + `protocol/logic/codes.go` 常量），
+  不再沉默不回包；成功路径 `code=0`
+- 架构文档补 §9 logic 实例故障契约（`f6ff501`：断流-重拨-队列补发-重登补状态，
+  无跨实例重路由、无热迁移）
+
+### Fixed
+
+- 登录应答回显网关注入 fullUUID（`0e4968c`）：`LoginAck.user_key` 用
+  `ctx.UserUUID` 而非裸 userId，修复网关身份改绑/重复登录踢旧连接缺陷
 
 ## [v0.1.0] - 2026-11-19
 

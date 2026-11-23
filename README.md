@@ -115,9 +115,9 @@ Send-Break -TargetPid $pid      # CTRL_BREAK → Go 运行时映射 SIGINT
   （升 1.0.0 后破坏性 = major，且需模块路径 `/vN`）。
 - **tag 流程**：五门禁绿的提交上打 annotated tag，`CHANGELOG.md` 同轮更新；tag 随
   提交一并推送（推送经用户确认）。
-- **`replace => ../logic` 切 `require` 的时机**：① tag 已推送远端；② 出现本地平级
-  布局之外的第二个消费者。届时 sgate 改 `require github.com/streasure/logic vX.Y.Z`
-  （`protocol` / `util` / `treasure-slog` 的 replace 保留）。
+- **`replace => ../logic` 与 `require`（当前裁定：不做切换）**：本机多仓一律保持
+  本地 `replace` 指向平级目录，**不切换 `require`、不打新 tag、不推送**（推送与
+  发版由用户自做）；此裁定见全局 skill `streasure-local-workflow`，勿再提议切换。
 
 ## 开发
 
