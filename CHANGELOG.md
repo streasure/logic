@@ -23,6 +23,11 @@ logic SDK（根包 `github.com/streasure/logic`）与 logicserver 服务的版�
 - 架构文档补 §9 logic 实例故障契约（`f6ff501`：断流-重拨-队列补发-重登补状态，
   无跨实例重路由、无热迁移）
 
+### Changed
+
+- Kick 缺省命令改引 `protocol.CmdUserOffline`（`02ca869`）：wire 常量单一权威
+  归 protocol 仓，行为不变
+
 ### Fixed
 
 - 登录应答回显网关注入 fullUUID（`0e4968c`）：`LoginAck.user_key` 用
