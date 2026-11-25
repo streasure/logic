@@ -492,7 +492,7 @@ func (s *Server) SendToUser(userUUID string, targetCmd int32, data []byte) int {
 	return 0
 }
 
-// Kick 向指定会话发送踢下线通知（缺省 cmd 为 1100012 用户下线通知）。
+// Kick 向指定会话发送踢下线通知（缺省 cmd 为 CmdUserOffline(1100012) 用户下线通知）。
 // 只投递到 sessionID 对应的会话；sessionID 为空或会话不存在时返回 0，
 // 绝不广播——广播会让网关把所有客户端踢下线。
 func (s *Server) Kick(sessionID string, args ...any) int {
@@ -507,7 +507,7 @@ func (s *Server) Kick(sessionID string, args ...any) int {
 		}
 	}
 	if targetCmd == 0 {
-		targetCmd = 1100012 // 用户下线通知命令。
+		targetCmd = protocol.CmdUserOffline // 用户下线通知命令（wire 常量以 protocol 仓为准）。
 	}
 	if sessionID == "" {
 		return 0
