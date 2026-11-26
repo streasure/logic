@@ -25,6 +25,9 @@ logic SDK（根包 `github.com/streasure/logic`）与 logicserver 服务的版�
 
 ### Changed
 
+- `JoinGroup` 增每会话组数上限 256：超限新组拒绝返回 0 且不建组条目，已在组内
+  幂等重入不占名额——防随机 groupID 让 `groups`/`sessionGroups` 无界膨胀到断连
+  才清；腾名额（LeaveGroup/Offline）后恢复。契约文档同步 sgate `docs/logic-guide.md`
 - Kick 缺省命令改引 `protocol.CmdUserOffline`（`02ca869`）：wire 常量单一权威
   归 protocol 仓，行为不变
 

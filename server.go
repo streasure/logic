@@ -388,13 +388,26 @@ func (s *Server) GetConnectionIDByUser(userUUID string) (string, bool) {
 	return value.(string), true
 }
 
-// JoinGroup 将会话加入指定组，返回组当前成员数
+// maxGroupsPerSession 单会话组数上限。客户端经业务 handler 反复 Join 随机
+// groupID 会让 groups/sessionGroups 无界膨胀到断连才清（每组一个小结构 +
+// 双向映射条目）；正常业务（频道/队伍/公会等）远小于此值。
+const maxGroupsPerSession = 256
+
+// JoinGroup 将会话加入指定组，返回组当前成员数。
+// 已在组内为幂等重入（不占名额）；新组超出 maxGroupsPerSession 拒绝并返回 0
+// （与空参同语义），被拒组不创建条目。
 func (s *Server) JoinGroup(groupID, sessionID string) int {
 	if groupID == "" || sessionID == "" {
 		return 0
 	}
 	s.groupMu.Lock()
 	defer s.groupMu.Unlock()
+	memberships := s.sessionGroups[sessionID]
+	if _, already := memberships[groupID]; !already && len(memberships) >= maxGroupsPerSession {
+		tlog.Warn(s.ctx, "joingroup over limit, session:%s group:%s groups:%d",
+			sessionID, groupID, len(memberships))
+		return 0
+	}
 	group := s.groups[groupID]
 	if group == nil {
 		group = &pushGroup{members: make(map[string]struct{})}
