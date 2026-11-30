@@ -58,13 +58,30 @@ go run ./cmd/logicserver -conf config/logicserver.yaml -logger config/tlog.yaml
 
 | 文件 | 用途 |
 | --- | --- |
-| `logicserver.yaml` | 常规：身份（belong/zone/serverId）、gRPC 端口、etcd 端点 |
+| `logicserver.yaml` | 常规：身份（belong/zone/serverId）、gRPC 端口、etcd 端点、存储（redis/db/storage） |
 | `tlog.yaml` | 常规日志（info 级，写 `logs/logicserver.log`） |
 | `logicserver_stress.yaml` | 压测：与常规同构（本服务无限流/准入等防护可关） |
 | `tlog_stress.yaml` | 压测日志（仅 error 级，降噪） |
 
 **`serverId` 必须与网关路由的 `serverId` 一致**（它是 etcd instanceID 也是 flip
 握手的 `LogicID`），本机验收与 `bench1_ws -server-id logic1-ws` 对齐。
+
+### 存储层（MySQL + Redis）
+
+用户档案 `user_profile` 落 MySQL（`logicdb` 库，建库建表脚本见 `sql/`，
+不走 AutoMigrate），Redis 做 cache-aside 缓存（实例 `rdb`、db 2，与
+loginserver 的 db 1 错开；`storage.cacheTtl: 0` 可整体关闭缓存直读 MySQL）：
+
+```bash
+# 建库建表（幂等）；e2e/本机验收前建议 TRUNCATE user_profile 保证空档案
+mysql -uroot -proot < sql/create_database.sql
+mysql -uroot -proot logicdb < sql/create_tables.sql
+```
+
+读写语义与故障契约：缓存命中直回、未命中读 MySQL 回填、Redis 故障降级直读
+（告警不拦登录）；并发首登竞态以落库者为准（插入冲突重读）；**MySQL 故障登录
+回 `LoginAck{code=500}`（`LoginCodeStorageError`）不建号不改绑**，与 400 客户端
+错误可区分。handler 只依赖消费方定义的 `handler.UserStore` 接口，测试注入内存假件。
 
 端到端验收口径（阶段 1 已过）：起服后 etcd 存在
 `/services/{belong}/SERVER_TYPE_LOGICSERVER:{zone}/{serverId}` → 网关 flip 拨入

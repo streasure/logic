@@ -2,6 +2,8 @@ package handler
 
 import (
 	"context"
+	"errors"
+	"sync"
 	"testing"
 
 	"github.com/streasure/logic/internal/config"
@@ -12,11 +14,60 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+// memStore handler.UserStore 的内存测试假件：无网络，语义与生产实现
+// （internal/store）同构——不存在即建号（昵称=账号）。
+type memStore struct {
+	mu    sync.Mutex
+	users map[string]Record
+}
+
+func newMemStore() *memStore { return &memStore{users: make(map[string]Record)} }
+
+func (s *memStore) GetOrCreate(_ context.Context, userId string) (Record, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if rec, ok := s.users[userId]; ok {
+		return rec, false, nil
+	}
+	rec := Record{NickName: userId}
+	s.users[userId] = rec
+	return rec, true, nil
+}
+
+func (s *memStore) Count(_ context.Context) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return int64(len(s.users)), nil
+}
+
+// seed 预置档案（二登取档用例模拟已有账号）。
+func (s *memStore) seed(userId string, rec Record) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.users[userId] = rec
+}
+
+// count 当前账号数（断言用）。
+func (s *memStore) count() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.users)
+}
+
+// errStore 存储故障假件（GetOrCreate 恒失败，验证 500 拒绝语义）。
+type errStore struct{}
+
+func (s *errStore) GetOrCreate(context.Context, string) (Record, bool, error) {
+	return Record{}, false, errors.New("storage unavailable")
+}
+
+func (s *errStore) Count(context.Context) (int64, error) { return 0, nil }
+
 // newTestHandler 构造未 Start 的服务 + handler（无网络、无注册，纯内存）。
 func newTestHandler(t *testing.T) (*Handlers, *logic.Service) {
 	t.Helper()
 	svc := logic.NewService(logic.WithServiceID("handler-test"))
-	return New(svc, &config.Config{ServerID: "handler-test"}), svc
+	return New(svc, &config.Config{ServerID: "handler-test"}, newMemStore()), svc
 }
 
 // loginMsg 组装一条 LoginGate 上游消息（与网关转发形态一致）。
@@ -166,7 +217,7 @@ func TestLogicLoginCreatesAccount(t *testing.T) {
 	if got := ack.GetUser().GetUuid(); got != fullUUID {
 		t.Errorf("UserInfo.uuid = %q, want 会话身份 %q", got, fullUUID)
 	}
-	if got := h.store.count(); got != 1 {
+	if got := h.store.(*memStore).count(); got != 1 {
 		t.Errorf("accounts = %d, want 1", got)
 	}
 }
@@ -177,7 +228,7 @@ func TestLogicLoginReusesAccountSnapshot(t *testing.T) {
 	h, svc := newTestHandler(t)
 	const fullUUID = "handler-test:bob"
 	// 预置档案（模拟已有账号 + 已改昵称/头像）。
-	h.store.users["bob"] = &userRecord{nickName: "Bobby", curAvatarID: 7}
+	h.store.(*memStore).seed("bob", Record{NickName: "Bobby", CurAvatarID: 7})
 
 	resp, err := svc.Server().SendMessage(context.Background(), logicLoginMsgOf("sess-mk-2", fullUUID, "bob"))
 	if err != nil {
@@ -191,7 +242,7 @@ func TestLogicLoginReusesAccountSnapshot(t *testing.T) {
 	if got := ack.GetUser().GetCurAvatarId(); got != 7 {
 		t.Errorf("curAvatarId = %d, want 7", got)
 	}
-	if got := h.store.count(); got != 1 {
+	if got := h.store.(*memStore).count(); got != 1 {
 		t.Errorf("accounts = %d, want 1（不重复建号）", got)
 	}
 }
@@ -220,8 +271,32 @@ func TestLogicLoginRejectsMissingUserId(t *testing.T) {
 	if ack.GetUser() != nil {
 		t.Errorf("LoginAck.user = %+v, want nil（失败不回快照）", ack.GetUser())
 	}
-	if got := h.store.count(); got != 0 {
+	if got := h.store.(*memStore).count(); got != 0 {
 		t.Errorf("accounts = %d, want 0（缺 userId 不建号）", got)
+	}
+}
+
+// TestLogicLoginStorageErrorRejects500 存储故障（MySQL 不可用等）：回
+// LoginAck{code=500} 服务端失败应答（user/user_key 置空、不建号、不改绑），
+// 客户端可与 400 客户端错误区分。
+func TestLogicLoginStorageErrorRejects500(t *testing.T) {
+	svc := logic.NewService(logic.WithServiceID("handler-test"))
+	_ = New(svc, &config.Config{ServerID: "handler-test"}, &errStore{})
+
+	resp, err := svc.Server().SendMessage(context.Background(),
+		logicLoginMsgOf("sess-store-err", "handler-test:dave", "dave"))
+	if err != nil {
+		t.Fatalf("SendMessage: %v", err)
+	}
+	ack := mustLoginAck(t, resp, "handler-test:dave")
+	if ack.GetCode() != logicpb.LoginCodeStorageError {
+		t.Errorf("LoginAck.code = %d, want %d（存储故障）", ack.GetCode(), logicpb.LoginCodeStorageError)
+	}
+	if ack.GetMessage() == "" {
+		t.Error("LoginAck.message 为空，失败应说明原因")
+	}
+	if ack.GetUser() != nil || ack.GetUserKey() != "" {
+		t.Errorf("存储故障不建号不改绑：user=%v user_key=%q", ack.GetUser(), ack.GetUserKey())
 	}
 }
 

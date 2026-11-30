@@ -1,7 +1,8 @@
 // logicserver 组合根（唯一装配点）。
 //
-// 装配顺序：flag → tlog → config.Load → NewService → handler 注册 → 观测端点
-// → svc.Start → 信号 → drain（拒新业务、等在途排空）→ svc.Stop → 观测收尾。
+// 装配顺序：flag → tlog → config.Load → NewService → 存储组件（redis/mysql）
+// 与 handler 注册 → 观测端点 → 容器 Init/Start → svc.Start → 信号 → drain
+// （拒新业务、等在途排空）→ svc.Stop → 观测收尾 → 容器 DestroyAll。
 // 边界：本文件只做装配与生命周期，不含业务；业务 handler 全部在 internal/handler，
 // 经 SDK 公开 API 挂接（SDK 根包永不反向依赖 cmd/internal，方向单向：服务 → SDK）。
 //
@@ -21,12 +22,18 @@ import (
 	"time"
 
 	"github.com/streasure/logic/internal/config"
+	"github.com/streasure/logic/internal/dmodel"
 	"github.com/streasure/logic/internal/handler"
 	"github.com/streasure/logic/internal/metrics"
 	"github.com/streasure/logic/internal/probe"
+	"github.com/streasure/logic/internal/rmodel"
+	"github.com/streasure/logic/internal/store"
 
 	logic "github.com/streasure/logic"
+	"github.com/streasure/util/component"
 	"github.com/streasure/util/tlog"
+	"github.com/streasure/util/ugorm"
+	"github.com/streasure/util/uredis"
 )
 
 // version 发布构建经 -ldflags "-X main.version=x.y.z" 覆盖（阶段 5 tag 治理接入）。
@@ -84,8 +91,23 @@ func main() {
 	}
 	svc := logic.NewService(opts...)
 
+	// 存储组件（redis/mysql 全部接入）：连接与配置校验在组件 Init 阶段，
+	// 失败即失败启动；生命周期挂容器——Init/Start 在业务服务之前，
+	// DestroyAll 在 svc/metrics 停机收尾之后（defer 逆序）
+	container := component.NewContainer()
+	redisComp := uredis.Init(cfg.Redis)
+	dbComp := ugorm.NewComponent(&cfg.Db)
+	container.Add(redisComp)
+	container.Add(dbComp)
+
+	// 存储层显式注入（无全局取用）：dmodel(MySQL 主存) + rmodel(Redis 缓存)
+	// → store（handler.UserStore 生产实现）；键前缀 {belong}/{serverType}:{zone}
+	// 跨实例共享同一档案缓存（与 loginserver ServiceKey 同构）
+	storageKey := fmt.Sprintf("%s/%s:%s", cfg.Belong, cfg.ServerType, cfg.Zone)
+	userStore := store.New(dmodel.NewRepo(dbComp), rmodel.NewCache(redisComp, storageKey, cfg.Storage.CacheTtl))
+
 	// 业务注册：只经 SDK 公开 API，不伸手进 SDK 内部状态；返回 drain 状态持有者
-	h := handler.New(svc, cfg)
+	h := handler.New(svc, cfg, userStore)
 
 	// 观测：readiness = 未 drain + etcd 注册完成 + flip 流 ≥1（三个只读观测 func 注入）
 	checker := &probe.Checker{
@@ -95,6 +117,19 @@ func main() {
 	}
 	mc := metrics.New(context.TODO(), cfg.Ports.MetricsAddr, svc, checker,
 		metrics.WithPprof(cfg.Pprof))
+
+	// 存储组件先于业务服务起（redis 建连 + mysql 拨号，Init 阶段已校验配置）：
+	// 失败即失败启动——readiness 永远不代表存储未接通的服务；
+	// 成功后 defer 逆序销毁（先于 tlog.Close，销毁日志可见）
+	if err := container.Init(); err != nil {
+		tlog.Error(context.TODO(), "storage init failed error=%v", err)
+		return
+	}
+	if err := container.Start(); err != nil {
+		tlog.Error(context.TODO(), "storage start failed error=%v", err)
+		return
+	}
+	defer container.DestroyAll()
 
 	// 信号通道先建：启动窗口内到来的信号不丢（channel 容量 1，信号不阻塞）
 	sigCh := make(chan os.Signal, 1)

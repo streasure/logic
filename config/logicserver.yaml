@@ -16,6 +16,42 @@ ports:
 etcd:
   endpoints: ["http://127.0.0.1:2379"]
 
+# Redis 配置：连接池/超时参数 + 实例表（键为实例名，rmodel 按 "rdb" 取用，
+# 档案缓存键前缀 {belong}/{serverType}:{zone}），整体由 uredis.Init 一行接入组件；
+# 时长为空串、数值为 0 表示沿用 uredis 默认值（不显式覆盖）
+redis:
+  readTimeout: 3s      # 命令读超时
+  writeTimeout: 3s     # 命令写超时
+  maxIdleConns: 40     # 最大空闲连接数
+  poolSize: 40         # 最大 open 连接数（对应 go-redis PoolSize）
+  maxIdleTime: 300s    # 连接最大空闲时间，需小于 redis server 的 timeout
+  maxLifeTime: 3600s   # 连接最大生命周期，需根据 redis server 的 timeout 设置
+  instances:
+    rdb:
+      network: tcp
+      address: "127.0.0.1:6379"
+      db: 2            # 与 loginserver(db 1) 错开
+      password: ""
+
+# 业务数据库（user_profile 用户档案）：形态对齐 ugorm.Config，
+# 建库建表脚本见 sql/，组件由 ugorm.NewComponent(&conf.Db) 接入
+db:
+  configs:
+    logicdb:
+      dbname: "logicdb"
+      host: "127.0.0.1"
+      port: 3306
+      uid: "root"
+      pwd: "root"
+  maxIdleConns: 10
+  maxOpenConns: 50
+  maxIdleSeconds: 3600
+  maxLifeSeconds: 28800
+
+# 存储层参数
+storage:
+  cacheTtl: 30m        # 档案 Redis 缓存 TTL（0 = 关闭缓存直读 MySQL）
+
 drainGrace: 10s          # 停机 drain 最长等待：等在途 handler 与未确认可靠推送排空
                          #（0 = 不等待；readiness 在 drain 开始即 503 摘流）
 

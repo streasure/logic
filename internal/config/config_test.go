@@ -8,8 +8,8 @@ import (
 	"time"
 )
 
-// baseYAML 最小合法配置（其余字段走 default 标签）。
-const baseYAML = `
+// headYAML 最小合法头部（满足必填项；存储段由用例组合，缺省走 default）
+const headYAML = `
 belong: "default"
 zone: "default"
 serverId: "t1"
@@ -18,6 +18,35 @@ ports:
 etcd:
   endpoints: ["http://127.0.0.1:2379"]
 `
+
+// redisYAML 默认 redis 段（实例 + 读写超时；连接池参数未配置 → 0/空 = uredis 默认）
+const redisYAML = `
+redis:
+  readTimeout: 3s
+  writeTimeout: 3s
+  instances:
+    rdb:
+      network: tcp
+      address: "127.0.0.1:6379"
+      db: 2
+`
+
+// dbYAML 默认 db 段（业务库连接信息 + 池参数）
+const dbYAML = `
+db:
+  configs:
+    logicdb:
+      dbname: "logicdb"
+      host: "127.0.0.1"
+      port: 3306
+      uid: "root"
+      pwd: "root"
+  maxIdleConns: 10
+  maxOpenConns: 50
+`
+
+// baseYAML 最小合法配置（头部 + 存储两段；其余字段走 default 标签）
+const baseYAML = headYAML + redisYAML + dbYAML
 
 func writeTemp(t *testing.T, content string) string {
 	t.Helper()
@@ -127,4 +156,79 @@ func TestLoadPprofDefault(t *testing.T) {
 	if !cfg.Pprof {
 		t.Error("pprof: true 应保留")
 	}
+}
+
+// TestLoadStorageCacheTtl 档案缓存 TTL：默认 30m、显式 0 保留（= 关闭缓存）、负值非法。
+func TestLoadStorageCacheTtl(t *testing.T) {
+	t.Run("默认 30m", func(t *testing.T) {
+		cfg, err := Load(writeTemp(t, baseYAML))
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if cfg.Storage.CacheTtl != 30*time.Minute {
+			t.Errorf("storage.cacheTtl = %s, want 30m", cfg.Storage.CacheTtl)
+		}
+	})
+	t.Run("显式 0 保留", func(t *testing.T) {
+		cfg, err := Load(writeTemp(t, baseYAML+"storage:\n  cacheTtl: 0s\n"))
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if cfg.Storage.CacheTtl != 0 {
+			t.Errorf("storage.cacheTtl = %s, want 0（显式 0 = 关闭缓存）", cfg.Storage.CacheTtl)
+		}
+	})
+	t.Run("负值非法", func(t *testing.T) {
+		if _, err := Load(writeTemp(t, baseYAML+"storage:\n  cacheTtl: -1s\n")); err == nil {
+			t.Fatal("storage.cacheTtl: -1s 应校验失败")
+		}
+	})
+}
+
+// TestLoadRedisDbExplicit 显式存储段应原样解析（redis 实例连接信息 + 业务库连接项）。
+func TestLoadRedisDbExplicit(t *testing.T) {
+	cfg, err := Load(writeTemp(t, baseYAML))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	inst, ok := cfg.Redis.Instances["rdb"]
+	if !ok {
+		t.Fatal("redis.instances[rdb] 缺失")
+	}
+	if inst.Address != "127.0.0.1:6379" || inst.DB != 2 {
+		t.Errorf("redis.instances[rdb] = %+v, want address=127.0.0.1:6379 db=2", inst)
+	}
+	if cfg.Redis.ReadTimeout != "3s" {
+		t.Errorf("redis.readTimeout = %q, want 3s", cfg.Redis.ReadTimeout)
+	}
+	entry, ok := cfg.Db.Configs["logicdb"]
+	if !ok {
+		t.Fatal("db.configs[logicdb] 缺失")
+	}
+	if entry.DbName != "logicdb" || entry.Host != "127.0.0.1" || entry.Port != 3306 {
+		t.Errorf("db.configs[logicdb] = %+v, want dbname/logicdb host/127.0.0.1 port/3306", entry)
+	}
+	if cfg.Db.MaxOpenConns != 50 {
+		t.Errorf("db.maxOpenConns = %d, want 50", cfg.Db.MaxOpenConns)
+	}
+}
+
+// TestLoadMissingStorage 存储段必填：缺 redis / 缺 db 均在加载期失败（全部接入，
+// 不留到运行期首个登录）。
+func TestLoadMissingStorage(t *testing.T) {
+	t.Run("缺 redis", func(t *testing.T) {
+		if _, err := Load(writeTemp(t, headYAML+dbYAML)); err == nil {
+			t.Fatal("缺 redis 段应校验失败")
+		}
+	})
+	t.Run("缺 db", func(t *testing.T) {
+		if _, err := Load(writeTemp(t, headYAML+redisYAML)); err == nil {
+			t.Fatal("缺 db 段应校验失败")
+		}
+	})
+	t.Run("redis 无实例", func(t *testing.T) {
+		if _, err := Load(writeTemp(t, headYAML+"redis:\n  readTimeout: 3s\n"+dbYAML)); err == nil {
+			t.Fatal("redis.instances 为空应校验失败")
+		}
+	})
 }

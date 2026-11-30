@@ -16,6 +16,37 @@ ports:
 etcd:
   endpoints: ["http://127.0.0.1:2379"]
 
+# 存储段与常规配置同构（压测同样走 MySQL 主存 + Redis 缓存，口径一致才可对账）
+redis:
+  readTimeout: 3s
+  writeTimeout: 3s
+  maxIdleConns: 40
+  poolSize: 40
+  maxIdleTime: 300s
+  maxLifeTime: 3600s
+  instances:
+    rdb:
+      network: tcp
+      address: "127.0.0.1:6379"
+      db: 2
+      password: ""
+
+db:
+  configs:
+    logicdb:
+      dbname: "logicdb"
+      host: "127.0.0.1"
+      port: 3306
+      uid: "root"
+      pwd: "root"
+  maxIdleConns: 10
+  maxOpenConns: 50
+  maxIdleSeconds: 3600
+  maxLifeSeconds: 28800
+
+storage:
+  cacheTtl: 30m
+
 drainGrace: 10s          # 停机 drain 最长等待（0 = 不等待；压测停机口径同常规）
 
 shardCount: 0            # 0 = NumCPU*8；压测不改，口径与 bench/logic_* 一致

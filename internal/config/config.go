@@ -13,6 +13,8 @@ import (
 
 	logic "github.com/streasure/logic"
 	"github.com/streasure/util/uconfig"
+	"github.com/streasure/util/ugorm"
+	"github.com/streasure/util/uredis"
 )
 
 // Config logicserver 顶层配置（config/logicserver.yaml）。
@@ -31,6 +33,15 @@ type Config struct {
 	Gateways       []string                `yaml:"gateways"`                    // 静态网关地址（etcd 不可用时的兜底）
 	Reliability    logic.ReliabilityConfig `yaml:"reliability"`                 // 可靠推送（端到端 ACK）参数，零值走 SDK 默认
 	DrainGrace     time.Duration           `yaml:"drainGrace" default:"10s"`    // 停机 drain 最长等待：等在途 handler 与未确认可靠推送排空（0 = 不等待；负值非法）
+
+	// Redis redis 段完整配置（连接池/超时 + 实例连接信息），校验在 uredis.Config.Validate；
+	// 组件由 uredis.Init(conf.Redis) 一行接入，rmodel 按实例名 "rdb" 取用。
+	Redis uredis.Config `yaml:"redis" validate:"required"`
+	// Db 业务库（user_profile 用户档案），yaml 形态对齐 ugorm.Config，
+	// 组件由 ugorm.NewComponent(&conf.Db) 接入，dmodel 按库名 "logicdb" 取用。
+	Db ugorm.Config `yaml:"db"`
+	// Storage 存储层参数（档案缓存 TTL 等）。
+	Storage Storage `yaml:"storage"`
 }
 
 // Ports 服务端口。
@@ -42,6 +53,11 @@ type Ports struct {
 // Etcd etcd 端点；前缀/租约 TTL 走 SDK 默认（/services、10s），阶段 2 配置件套再暴露。
 type Etcd struct {
 	Endpoints []string `yaml:"endpoints"` // 端点列表，如 ["http://127.0.0.1:2379"]
+}
+
+// Storage 存储层参数。
+type Storage struct {
+	CacheTtl time.Duration `yaml:"cacheTtl" default:"30m"` // 档案 Redis 缓存 TTL（0 = 关闭缓存，登录直读 MySQL；负值非法）
 }
 
 // Load 读取并校验配置。显式传参：结果由调用方持有并继续传递，不做包级缓存。
@@ -75,6 +91,17 @@ func validate(cfg *Config) error {
 	}
 	if len(cfg.Etcd.Endpoints) == 0 || cfg.Etcd.Endpoints[0] == "" {
 		return errors.New("etcd.endpoints is required")
+	}
+	// 存储段必填（redis/mysql 全部接入）：校验下沉到 uredis/ugorm 配置层，
+	// 缺实例/缺连接项在加载期失败，不留到运行期首个登录
+	if err := cfg.Redis.Validate(); err != nil {
+		return fmt.Errorf("redis config: %w", err)
+	}
+	if err := cfg.Db.Validate(); err != nil {
+		return fmt.Errorf("db config: %w", err)
+	}
+	if cfg.Storage.CacheTtl < 0 {
+		return fmt.Errorf("storage.cacheTtl must be >= 0 (0 = cache disabled), got %s", cfg.Storage.CacheTtl)
 	}
 	// 观测端点必填（设计案 §3.4：探针与 /counters 是上线最低观测能力），
 	// 形如 host:port；显式空串会绕过 default 标签，由 SplitHostPort 拒绝。

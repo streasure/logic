@@ -10,6 +10,16 @@ logic SDK（根包 `github.com/streasure/logic`）与 logicserver 服务的版�
 
 ### Added
 
+- 存储层接入（MySQL + Redis 替换内存 userStore）：
+  - `internal/store`：cache-aside 编排（读：缓存命中直回 / 未命中读 MySQL 回填 /
+    Redis 故障降级直读；建号写穿 + 并发首登竞态以落库者为准），实现
+    `handler.UserStore`（消费方定义接口，handler 不感知存储）
+  - `internal/dmodel`（`user_profile` 表，ugorm）、`internal/rmodel`（档案缓存，
+    uredis 实例 `rdb` / db 2，键前缀 `{belong}/{serverType}:{zone}`）
+  - 配置新增 `redis`/`db`/`storage.cacheTtl`（0 = 关缓存），缺段加载期失败；
+    组合根 `component.Container` 装配，建库建表脚本 `sql/`（不 AutoMigrate）
+  - 存储故障登录拒绝回 `LoginCodeStorageError=500`（依赖 protocol additive
+    `aac1a60`），不建号不改绑；`Count` 失败降级 -1 仅影响日志
 - `ServiceOption` 增 `WithGRPCWindowSize(n)`（`b0ededa`）：gRPC 流控窗口，`<=0`
   不生效（默认 524288）；配置项 `grpcWindowSize`（0 = SDK 默认，负值启动期报错）
 - 观测端点挂 pprof（`b0ededa`）：`metrics.New` 增 `Option`，`WithPprof(true)` 时

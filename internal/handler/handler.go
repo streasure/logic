@@ -30,7 +30,7 @@ type Handlers struct {
 	svc *logic.Service
 	cfg *config.Config
 
-	store *userStore // 内存账号仓（首版无持久化，见 userstore.go）
+	store UserStore // 档案存储（消费方定义接口；生产实现 internal/store，测试注入内存假件）
 
 	draining atomic.Bool  // 置位后到达的业务请求直接拒绝（dropped++）
 	inFlight atomic.Int64 // 在途业务请求数（drain 等待判据）
@@ -38,8 +38,8 @@ type Handlers struct {
 }
 
 // New 注册业务命令处理器并返回状态持有者（组合根在 NewService 之后调用一次）。
-func New(svc *logic.Service, cfg *config.Config) *Handlers {
-	h := &Handlers{svc: svc, cfg: cfg, store: newUserStore()}
+func New(svc *logic.Service, cfg *config.Config, store UserStore) *Handlers {
+	h := &Handlers{svc: svc, cfg: cfg, store: store}
 	// respCmd=0：LoginGateAck 由网关应答，逻辑服不回包（端到端不重复应答）。
 	h.svc.RegisterProto(protocol.CmdLoginGate, &protocol.LoginGateReq{}, 0, h.wrap(h.loginGate()))
 	h.svc.RegisterProto(protocol.CmdLogicLoginReq, &logicpb.LoginReq{}, protocol.CmdLogicLoginAck, h.wrap(h.logicLogin()))
@@ -115,16 +115,17 @@ func (h *Handlers) pushWelcome(sessionID string) {
 	}
 }
 
-// logicLogin 逻辑登录：账号校验 → 内存建号/取快照 → LoginAck 应答。
-// 首版业务范围（sgate 设计案 §5.5：存储层按需再建，先内存）：
+// logicLogin 逻辑登录：账号校验 → 存储取档/建号 → LoginAck 应答。
+// 业务范围（sgate 设计案 §5.5 存储层已落地：MySQL 主存 + Redis 缓存）：
 //   - 校验：userId 必填（loginserver 准入已在网关 finishLoginGate 完成，
 //     logic 与 loginserver 无直连，不重复校验 loginKey）；
-//   - 建号：账号档案不存在即建默认档案（昵称=账号），进程内存、重启即失；
+//   - 建号：账号档案不存在即建默认档案（昵称=账号），持久化存储、重启不丢；
 //   - 快照：LoginAck.user 回档案快照。
 //
 // 失败语义（LoginAck code/message，见 protocol/logic/codes.go）：校验失败
 // 回 LoginAck{code≠0, message}，user/user_key 置空——不再沉默不回包，
-// 客户端可即时区分「被拒」与「服务无响应」。
+// 客户端可即时区分「被拒」与「服务无响应」；存储故障回 code=500
+// （LoginCodeStorageError，服务端问题，不建号、不改绑）。
 func (h *Handlers) logicLogin() logic.ProtoHandler {
 	return func(ctx *logic.Context, req proto.Message) proto.Message {
 		loginReq := req.(*logicpb.LoginReq)
@@ -139,7 +140,16 @@ func (h *Handlers) logicLogin() logic.ProtoHandler {
 				Message: "missing userId",
 			}
 		}
-		rec, created := h.store.getOrCreate(userId)
+		rec, created, err := h.store.GetOrCreate(context.TODO(), userId)
+		if err != nil {
+			// 存储故障（MySQL 不可用等）：服务端问题，拒绝登录且不建号、不改绑
+			tlog.Error(context.TODO(), "logic login storage failed sessionID=%s user=%s error=%v",
+				ctx.ConnectionID, userId, err)
+			return &logicpb.LoginAck{
+				Code:    logicpb.LoginCodeStorageError,
+				Message: "storage unavailable",
+			}
+		}
 		// user_key 必须回显网关注入的 ctx.UserUUID（fullUUID
 		// `{serverId}:{userId}`），不能用裸 userId：应答 user_key 非空时
 		// SDK 会用它覆盖响应的 UserKey，网关收到后据此改绑连接身份
@@ -151,13 +161,19 @@ func (h *Handlers) logicLogin() logic.ProtoHandler {
 			UserKey:    ctx.UserUUID,
 			User: &commonstruct.UserInfo{
 				Uuid:        ctx.UserUUID, // 会话身份随网关注入值回传（档案按账号维度存）
-				NickName:    rec.nickName,
-				CurAvatarId: rec.curAvatarID,
-				Items:       rec.items,
+				NickName:    rec.NickName,
+				CurAvatarId: rec.CurAvatarID,
+				Items:       rec.Items,
 			},
 		}
+		// 账号总数仅观测：失败降级 -1（存储已验证可用，计数失败不拦登录）
+		accounts, cntErr := h.store.Count(context.TODO())
+		if cntErr != nil {
+			tlog.Warn(context.TODO(), "logic login count accounts failed user=%s error=%v", userId, cntErr)
+			accounts = -1
+		}
 		tlog.Info(context.TODO(), "logic login sessionID=%s user=%s account=%s reconnect=%v created=%v accounts=%d",
-			ctx.ConnectionID, ctx.UserUUID, userId, loginReq.GetIsReconnect(), created, h.store.count())
+			ctx.ConnectionID, ctx.UserUUID, userId, loginReq.GetIsReconnect(), created, accounts)
 		return ack
 	}
 }
