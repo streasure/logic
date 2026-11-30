@@ -41,6 +41,14 @@ logic SDK（根包 `github.com/streasure/logic`）与 logicserver 服务的版�
 - Kick 缺省命令改引 `protocol.CmdUserOffline`（`02ca869`）：wire 常量单一权威
   归 protocol 仓，行为不变
 
+### Removed
+
+- `ServiceConfig.DispatchWorkers` / `DispatchChSize`（`907f1e3`，**SDK 破坏性
+  变更**）：分发工作协程池从未实现的死字段（全仓零引用），实际模型为每流单
+  recv goroutine 同步串行分发；消费方零引用，sgate `docs/logic-guide.md` 字段
+  清单同轮修复（`927bf6b`）、bench/tools 编译验证绿。apidiff 报 removed 属预期
+  （规则 4 三条件已满足）
+
 ### Fixed
 
 - 登录应答回显网关注入 fullUUID（`0e4968c`）：`LoginAck.user_key` 用
