@@ -24,8 +24,6 @@ type ServiceConfig struct {
 	HeartbeatTTL       time.Duration     `yaml:"heartbeatTTL"`       // 心跳 TTL
 	GRPCWindowSize     int               `yaml:"grpcWindowSize"`     // gRPC 流控窗口大小
 	GRPCMaxMessageSize int               `yaml:"grpcMaxMessageSize"` // gRPC 单条消息最大长度
-	DispatchWorkers    int               `yaml:"dispatchWorkers"`    // 分发工作协程数
-	DispatchChSize     int               `yaml:"dispatchChSize"`     // 分发通道大小
 	StreamSendChSize   int               `yaml:"streamSendChSize"`   // 流发送通道大小
 	StreamSendTimeout  time.Duration     `yaml:"streamSendTimeout"`  // 流发送通道满时的最长等待（<=0 用默认 5s）
 	Passthrough        bool              `yaml:"passthrough"`        // 是否直通模式
