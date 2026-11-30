@@ -34,9 +34,12 @@ E:\logic\
 
 ```
 flag(-conf/-logger/-version) → tlog.Init → config.Load(validate 失败即失败启动)
-  → logic.NewService(选项逐条显式列出) → handler.New(svc, cfg)（业务注册 + drain 状态）
+  → logic.NewService(选项逐条显式列出) → 存储组件（uredis/ugorm 入 component.Container）
+  → store.New(dmodel+rmodel) → handler.New(svc, cfg, userStore)（业务注册 + drain 状态）
   → probe.Checker（三个只读观测 func 注入）→ metrics.New
+  → container.Init/Start（redis 建连 + mysql 拨号，失败即失败启动，先于业务服务）
   → svc.Start() → metrics.Start()（bind 失败即失败启动）→ 信号循环
+  → drain → svc.Stop → metrics.Stop → container.DestroyAll（逆序销毁，先于 tlog.Close）
 ```
 
 组合根用 `Start()` + 自有信号循环替代 SDK 的 `Run()`：`Run` 收到信号直接 `Stop()`，
@@ -124,7 +127,7 @@ flag(-conf/-logger/-version) → tlog.Init → config.Load(validate 失败即失
 | 业务在途宽限的优雅 drain | ✅ 阶段 3（组合根 `BeginDrain` → `drainWait` → `Stop`；SDK 停机顺序未动） |
 | `/counters` + `/healthz` `/readyz` 探针 | ✅ 阶段 3（`127.0.0.1:6061`，readiness = 未 drain + 已注册 + flip 流 ≥1） |
 | logic 实例故障契约（重启后会话重路由/状态重同步） | ✅ 已定契约，见 §9（首版口径：断流-重拨-队列补发-重登补状态，无跨实例重路由） |
-| 登录业务存储（建号/快照） | 首版进程内存（`internal/handler/userstore.go`，重启即失）；接入真实业务时按设计案 §5.5 建 `dmodel/rmodel` 整体替换，handler 不感知 |
+| 登录业务存储（建号/快照） | ✅ 已落地（MySQL 主存 `user_profile` + Redis cache-aside，`internal/dmodel`/`rmodel` + `internal/store` 编排实现 `handler.UserStore`；重启不丢，故障回 `LoginCodeStorageError=500`；建库建表 `sql/`，配置 `redis/db/storage.cacheTtl`） |
 | `LoginAck` 无错误码字段（`LogoutAck` 有 `code/message`） | ✅ 已补（protocol `LoginAck.code/message` additive + `protocol/logic/codes.go` 错误码常量；校验失败回 `code≠0` 应答，不再沉默超时） |
 | 下行 coalescing 无界背压 | 在 **sgate** 侧（`dataplane/connection.go AppendCoalesced`），见 sgate `todo.md`，非本仓 |
 | pprof / 指标端点 | ✅ 已接（配置 `pprof: true` 打开，观测 mux 挂 `/debug/pprof/`，GET-only，随 `metricsAddr` 同 host；默认关） |
@@ -162,8 +165,8 @@ flag(-conf/-logger/-version) → tlog.Init → config.Load(validate 失败即失
    → **组播/广播对未重登会话不可达，直到客户端重新登录**（首版行为，如实声明）。
 4. **状态重同步 = 业务责任**：可靠窗口已随断流清空，SDK 不代管跨会话续传；
    业务按「重连后登录全量/增量同步」拉取（`reliable.go` 注释与 sgate roadmap
-   决策④同口径）。登录业务档案（`userstore.go` 内存态）重启即失，下次登录重建
-   默认档案（§8）。
+   决策④同口径）。登录业务档案已持久化（MySQL `user_profile`，§8），重启不丢、
+   重登即回；丢的是分组绑定与在途状态，由本节其余条目覆盖。
 
 ### 9.4 故障 A（进程崩溃）的叠加面
 
@@ -176,7 +179,8 @@ flag(-conf/-logger/-version) → tlog.Init → config.Load(validate 失败即失
 ### 9.5 明确不做（首版取舍）
 
 - **无跨实例会话重路由**：实例挂 → 其会话只能等**原实例**回来（队列补发），
-  不漂移到其他 logic 实例——业务状态在实例内存，无共享存储可承接（§8 存储项）。
+  不漂移到其他 logic 实例——会话绑定/分组/在途 ACK 在实例内存。档案已持久化
+  （MySQL 跨实例共享，§8）只保证**重登后状态完整**，不提供会话续接，故本取舍不变。
 - **无状态热迁移/滚动升级**：logic 实例滚动升级 = 断流-重拨-重登口径；
   连接迁移属 sgate roadmap P3-3，两侧均未声称支持。
 - **水平扩容口径**：新会话按 serverId 路由到新实例；旧会话不迁移。
